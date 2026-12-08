@@ -95,6 +95,9 @@ body.has-banner .app{height:calc(100dvh - 32px)}
 .send:disabled{background:var(--line-2)}
 .photo{border:0;background:var(--surface-2);width:40px;height:40px;border-radius:12px;font-size:18px;flex:none;margin-left:-8px}
 .photo:hover{background:var(--accent-soft)}
+.speak{border:0;background:var(--surface-2);width:40px;height:40px;border-radius:12px;font-size:18px;flex:none}
+.speak:hover{background:var(--accent-soft)}
+.speak.on{background:var(--accent-soft);color:#c23a3e}
 
 /* 설정, 기억 화면 */
 .page{flex:1;overflow-y:auto;padding:28px 24px}
@@ -232,6 +235,7 @@ textarea.input{min-height:80px;resize:vertical}
           <button type="button" class="photo" id="photoBtn" title="사진에서 글자 읽기" hidden>📷</button>
           <input type="file" id="photoInput" accept="image/*" hidden>
           <textarea id="input" rows="1" placeholder="메시지를 입력하세요" maxlength="1000"></textarea>
+          <button type="button" class="speak" id="speakBtn" title="마지막 답변 읽어 주기" aria-label="마지막 답변 읽어 주기">🔊</button>
           <button class="send" id="send" title="보내기">↑</button>
         </form>
       </div></div>
@@ -497,6 +501,48 @@ const autosize = () => { const t = $("#input"); t.style.height = "auto"; t.style
 $("#input").addEventListener("input", autosize);
 $("#suggest").innerHTML = SUGGEST.map(s => `<button type="button">${esc(s)}</button>`).join("");
 $("#suggest").addEventListener("click", e => { if (e.target.tagName === "BUTTON") send(e.target.textContent); });
+
+// ── 답변 읽어 주기 ───────────────────────────────────────────
+// 브라우저와 운영체제에 들어 있는 음성으로 읽는다. 대화 내용을 서버나 외부로 보내지 않는다.
+const tts = window.speechSynthesis;
+const SPEAK_IDLE = "마지막 답변 읽어 주기", SPEAK_ON = "읽기 멈추기";
+
+function koreanVoice() {
+  return (tts?.getVoices() || []).find(v => (v.lang || "").toLowerCase().startsWith("ko"));
+}
+
+function lastReply() {
+  const bubbles = [...document.querySelectorAll("#thread .row.them .bubble")];
+  for (let i = bubbles.length - 1; i >= 0; i--) {
+    const text = bubbles[i].textContent.trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+function setSpeaking(on) {
+  const b = $("#speakBtn");
+  b.classList.toggle("on", on);
+  b.textContent = on ? "⏹" : "🔊";
+  b.title = on ? SPEAK_ON : SPEAK_IDLE;
+  b.setAttribute("aria-label", b.title);
+}
+
+$("#speakBtn").hidden = !tts;  // 음성 기능이 없는 브라우저에서는 버튼을 숨긴다
+$("#speakBtn").onclick = () => {
+  if (tts.speaking || tts.pending) { tts.cancel(); setSpeaking(false); return; }
+  const text = lastReply();
+  if (!text) { alert("읽을 답변이 아직 없어요. 대화를 먼저 나눠 주세요."); return; }
+  const voice = koreanVoice();
+  // 음성 목록을 아직 불러오지 못한 경우(빈 목록)는 ko-KR 로 그냥 시도한다
+  if (tts.getVoices().length && !voice) { alert("이 브라우저에 한국어 음성이 없어 읽을 수 없어요. 운영체제 설정에서 한국어 음성을 추가해 주세요."); return; }
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = "ko-KR";
+  if (voice) utterance.voice = voice;
+  utterance.onend = utterance.onerror = () => setSpeaking(false);
+  setSpeaking(true);
+  tts.speak(utterance);
+};
 
 // ── 사진 글자 읽기 ───────────────────────────────────────────
 $("#photoBtn").onclick = () => $("#photoInput").click();
