@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from app import when
+from app.llm import ProviderRejected
 from app.logs import log
 from app.tools import CITIES, TOOLS
 
@@ -138,6 +139,8 @@ def choose(message, history, now, location, llm):
     if getattr(llm, "can_reason", False):
         try:
             result = model_choose(message, history, now, location, llm)
+        except ProviderRejected:  # 키나 한도 거부는 규칙으로 숨기지 않고 사용자에게 알린다
+            raise
         except Exception as error:  # 모델 응답이 형식에 맞지 않으면 규칙으로 대신한다
             log("WARNING", "모델 도구 선택 실패, 키워드 규칙으로 대신함", error=type(error).__name__)
             result = rule_choose(message, now, location)

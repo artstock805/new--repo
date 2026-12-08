@@ -46,6 +46,14 @@ body.has-banner .app{height:calc(100dvh - 32px)}
 .account .id{display:flex;align-items:center;gap:6px}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ink-3);display:inline-block}
 .dot.on{background:var(--ok)}
+.keybox{border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px;font-size:13px}
+.keybox.need{border-color:var(--warn);background:var(--warn-soft)}
+.keybox label{font-weight:700;color:var(--ink-2)}
+.keybox .keyrow{display:flex;gap:6px}
+.keybox input{flex:1;min-width:0;border:1px solid var(--line-2);border-radius:10px;padding:7px 10px;font:inherit}
+.keybox .keystate{display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--ink-2)}
+.keybox .keystate code{font-size:13px}
+.keybox .hint{font-size:12px;color:var(--ink-3)}
 .btn{border:1px solid var(--line-2);background:#fff;border-radius:10px;padding:8px 12px;font-weight:600;font-size:14px}
 .btn:hover{background:var(--surface-2)}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
@@ -211,6 +219,15 @@ textarea.input{min-height:80px;resize:vertical}
       <button data-view="setup">🎨 캐릭터 설정</button>
       <button data-view="memory">🧠 기억과 약속 <span class="count" id="memCount"></span></button>
     </nav>
+    <div class="keybox" id="keyBox" hidden>
+      <label for="keyInput">내 LLM API 키 <span id="keyProvider"></span></label>
+      <form class="keyrow" id="keyForm">
+        <input id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="키를 붙여 넣기">
+        <button class="btn" id="keySave">넣기</button>
+      </form>
+      <div class="keystate" id="keyState"></div>
+      <div class="hint">이 브라우저 탭에만 보관되고, 탭을 닫으면 사라집니다. 서버는 저장하지 않습니다.</div>
+    </div>
     <div class="account" id="account"></div>
   </aside>
   <div class="scrim" id="scrim"></div>
@@ -309,6 +326,48 @@ async function api(path, opts = {}) {
   if (!r.ok && !opts.raw) throw new Error(`${r.status} ${await r.text()}`);
   return opts.raw ? r : r.json();
 }
+
+// ── 내 LLM API 키 ─────────────────────────────────────────────
+// 키는 이 탭의 sessionStorage 에만 둔다. 대화와 먼저 말 걸기 요청에만 헤더로 붙인다.
+const KEY_STORE = "userLlmKey";
+const KEY_ERRORS = ["key_missing", "key_invalid"];
+const PROVIDER_NAMES = {openai: "OpenAI", gemini: "Gemini", claude: "Claude"};
+
+function getKey() { try { return sessionStorage.getItem(KEY_STORE) || ""; } catch { return ""; } }
+function setKey(value) {
+  try { value ? sessionStorage.setItem(KEY_STORE, value) : sessionStorage.removeItem(KEY_STORE); } catch {}
+  renderKey();
+}
+const keyHeaders = () => { const k = getKey(); return k ? {"X-User-LLM-Key": k} : {}; };
+
+function renderKey() {
+  const box = $("#keyBox");
+  box.hidden = !cfg.needs_user_key;
+  if (box.hidden) return;
+  $("#keyProvider").textContent = PROVIDER_NAMES[cfg.llm_provider] ? `(${PROVIDER_NAMES[cfg.llm_provider]})` : "";
+  const k = getKey();
+  $("#keyState").innerHTML = k
+    ? `<span>넣은 키 <code>••••${esc(k.slice(-4))}</code></span><button type="button" class="btn ghost" id="keyClear">키 지우기</button>`
+    : `<span>아직 넣은 키가 없어요</span>`;
+  $("#keyClear")?.addEventListener("click", () => setKey(""));
+  if (k) box.classList.remove("need");
+}
+
+function askForKey() {
+  $("#keyBox").classList.add("need");
+  $("#side").classList.add("open"); $("#scrim").classList.add("on");  // 좁은 화면에서는 사이드바를 연다
+  $("#keyInput").focus();
+}
+
+$("#keyForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const v = $("#keyInput").value.trim();
+  $("#keyInput").value = "";
+  if (!v) return;
+  setKey(v);
+  $("#side").classList.remove("open"); $("#scrim").classList.remove("on");
+  $("#input").focus();
+});
 
 async function initAuth() {
   if (cfg.auth !== "supabase") return;
@@ -424,7 +483,12 @@ async function loadHistory() {
 }
 
 async function greet() {
-  const {greeting} = await api("/api/greeting", {method: "POST"});
+  const {greeting, error} = await api("/api/greeting", {method: "POST", headers: keyHeaders()});
+  if (error) {
+    addRow("assistant", error.message);
+    if (KEY_ERRORS.includes(error.code)) askForKey();
+    return;
+  }
   if (!greeting) return;
   const {under} = addRow("assistant", greeting.text, {id: greeting.id});
   for (const r of greeting.reminders) note(under, "rem", `⏰ 약속 알림: ${r}`);
@@ -440,7 +504,7 @@ async function send(text) {
   const t0 = performance.now(); let tTurn = null, tFirst = null, tReply = null;
   let reply = "", busyNote = null, finished = false;
   try {
-    const r = await api("/api/chat", {method: "POST", body: JSON.stringify({message: text}), raw: true});
+    const r = await api("/api/chat", {method: "POST", body: JSON.stringify({message: text}), headers: keyHeaders(), raw: true});
     if (!r.ok) throw new Error(await r.text());
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = "";
@@ -471,7 +535,10 @@ async function send(text) {
           refreshCount();
         }
         else if (e.type === "done") { finished = true; bubble.textContent = reply || bubble.textContent; bindReport(row, e.message_id); }
-        else if (e.type === "error") { finished = true; bubble.textContent = e.message; }
+        else if (e.type === "error") {
+          finished = true; bubble.textContent = e.message;
+          if (KEY_ERRORS.includes(e.code)) askForKey();
+        }
       }
     }
     if (!finished) {
@@ -665,7 +732,7 @@ $("#deleteAll").onclick = async () => {
   $("#photoBtn").hidden = !cfg.ocr_enabled;
   try { await initAuth(); } catch (err) { console.error(err); alert("로그인을 시작하지 못했습니다. 잠시 뒤 새로고침해 주세요."); return; }
   me = await api("/api/me");
-  renderAccount();
+  renderAccount(); renderKey();
   character = (await api("/api/character")).character;
   paintCharacter(); refreshCount();
   if (!me.has_character) { $("#setupTitle").textContent = "캐릭터 만들기"; show("setup"); return; }

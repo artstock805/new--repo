@@ -13,6 +13,7 @@
 from datetime import timedelta
 
 from app import memory, when
+from app.llm import ProviderRejected
 from app.logs import log
 from app.persona import DEFAULT_CHARACTER, build_persona
 from app.router import choose
@@ -90,7 +91,10 @@ def run_turn(message, uid, llm, store, show_panel):
     # ⑤ 기억 정리
     yield {"type": "memory_start"}
     changes = memory.update_memories(store, uid, message, reply, now, llm)
-    memory.maybe_summarize(store, uid, llm)
+    try:
+        memory.maybe_summarize(store, uid, llm)
+    except ProviderRejected as rejected:  # 답은 이미 보냈다. 요약은 다음 턴에 다시 시도한다
+        log("WARNING", "대화 요약 건너뜀", reason=rejected.reason)
     yield {"type": "memory", "added": [m["text"] for m in changes["added"]],
            "updated": [m["text"] for m in changes["updated"]], "removed": [m["text"] for m in changes["removed"]]}
     yield {"type": "done", "message_id": saved["id"]}

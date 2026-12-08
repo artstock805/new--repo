@@ -14,21 +14,20 @@ import json
 import os
 import time
 
-from fastapi import Depends, FastAPI, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app import agent, ocr, when
 from app.auth import Auth, User
 from app.config import ROOT, load_settings
-from app.llm import make_llm
+from app.llm import KEY_HEADER, ProviderRejected, clean_user_key, make_llm
 from app.logs import log
 from app.persona import DEFAULT_CHARACTER, OPTIONS, build_persona, clean_character
 from app.store.base import make_store
 from app.tools import CITIES
 
 settings = load_settings()  # 꼭 필요한 값이 없으면 여기서 종료한다
-llm = make_llm(settings)
 store = make_store(settings)
 current_user = Auth(settings)
 
@@ -49,9 +48,22 @@ async def not_ready_yet(request, call_next):
     return await call_next(request)
 
 
-def get_llm():
-    """테스트에서는 이 함수를 가짜 LLM을 돌려주는 함수로 바꿔 끼운다."""
-    return llm
+KEY_MISSING = "대화하려면 내 LLM API 키를 먼저 넣어 주세요. 키는 이 브라우저 탭에만 보관됩니다."
+
+
+def error_event(code, message):
+    return {"type": "error", "code": code, "message": message}
+
+
+def get_llm(user_key: str | None = Header(None, alias=KEY_HEADER)):
+    """요청마다 사용자 키로 LLM을 만든다. 키가 없으면 None(운영자 키로 대신하지 않는다).
+
+    키는 이 요청의 LLM 객체 안에만 있다. 저장소, 로그, 오류 메시지, 이번 턴 패널 어디에도 넣지 않는다.
+    """
+    if settings.provider == "fake":
+        return make_llm(settings, None)
+    key = clean_user_key(user_key)
+    return make_llm(settings, key) if key else None
 
 
 class ChatRequest(BaseModel):
@@ -97,6 +109,7 @@ def config():
             "supabase_publishable_key": settings.supabase_publishable_key if settings.auth == "supabase" else "",
             "google_login": settings.google_login, "show_turn_panel": settings.show_turn_panel,
             "ocr_enabled": settings.ocr_enabled,
+            "llm_provider": settings.provider, "needs_user_key": settings.provider != "fake",
             "options": OPTIONS, "cities": list(CITIES)}
 
 
@@ -158,11 +171,17 @@ def chat(req: ChatRequest, user: User = Depends(current_user), model=Depends(get
     message = req.message.strip()[:1000]
     if not message:
         raise HTTPException(400, "메시지가 비어 있습니다")
+    if model is None:
+        line = json.dumps(error_event("key_missing", KEY_MISSING), ensure_ascii=False) + "\n"
+        return StreamingResponse(iter([line]), media_type="application/x-ndjson")
 
     def events():
         try:
             for event in agent.run_turn(message, user.id, model, store, settings.show_turn_panel):
                 yield json.dumps(event, ensure_ascii=False, default=str) + "\n"
+        except ProviderRejected as rejected:
+            log("WARNING", "LLM 제공사가 요청을 거부함", reason=rejected.reason)
+            yield json.dumps(error_event(rejected.reason, rejected.message), ensure_ascii=False) + "\n"
         except Exception as error:
             log("ERROR", "대화 처리 실패", error=type(error).__name__)
             yield json.dumps({"type": "error", "message": "답을 만들지 못했어요. 잠시 뒤 다시 보내 주세요."}, ensure_ascii=False) + "\n"
@@ -172,7 +191,13 @@ def chat(req: ChatRequest, user: User = Depends(current_user), model=Depends(get
 
 @app.post("/api/greeting")
 def greeting(user: User = Depends(current_user), model=Depends(get_llm)):
-    return {"greeting": agent.greet(user.id, model, store)}
+    if model is None:
+        return {"greeting": None, "error": error_event("key_missing", KEY_MISSING)}
+    try:
+        return {"greeting": agent.greet(user.id, model, store)}
+    except ProviderRejected as rejected:
+        log("WARNING", "LLM 제공사가 먼저 말 걸기 요청을 거부함", reason=rejected.reason)
+        return {"greeting": None, "error": error_event(rejected.reason, rejected.message)}
 
 
 @app.post("/api/ocr")

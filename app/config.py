@@ -24,7 +24,6 @@ PROVIDERS = {
 @dataclass
 class Settings:
     provider: str
-    api_key: str
     model: str
     base_url: str | None
     env: str
@@ -71,9 +70,7 @@ def load_settings():
     if provider not in PROVIDERS:
         stop(f"LLM_PROVIDER 값 '{provider}' 를 알 수 없어 앱을 시작하지 않습니다. openai, gemini, claude, fake 중 하나를 쓰세요.")
 
-    api_key = os.environ.get("LLM_API_KEY", "").strip()
-    if provider != "fake" and not api_key:
-        stop("LLM_API_KEY 환경변수가 없어 앱을 시작하지 않습니다.")
+    # LLM 키는 서버에 두지 않는다. 사용자가 요청마다 X-User-LLM-Key 헤더로 자기 키를 보낸다(app/llm.py).
 
     env = os.environ.get("ENV", "local").strip()
     storage = os.environ.get("STORAGE", "memory").strip().lower()
@@ -96,7 +93,6 @@ def load_settings():
     defaults = PROVIDERS[provider]
     settings = Settings(
         provider=provider,
-        api_key=api_key,
         model=os.environ.get("LLM_MODEL", "").strip() or defaults["model"],
         base_url=defaults["base_url"],
         env=env,

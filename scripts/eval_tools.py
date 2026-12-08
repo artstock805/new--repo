@@ -7,6 +7,7 @@
 정답의 날짜와 시각은 '2026-10-12(월) 14:00 한국 시간'을 지금으로 보고 만들었다. 평가도 그 시각을 지금으로 쓴다.
 """
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -49,7 +50,8 @@ def args_match(expected, actual):
 
 def main():
     use_rule = "--rule" in sys.argv
-    llm = None if use_rule else make_llm(load_settings())
+    # 서버는 운영자 키를 읽지 않는다. 이 평가 스크립트만 로컬 .env 의 LLM_API_KEY 를 직접 꺼내 쓴다.
+    llm = None if use_rule else make_llm(load_settings(), os.environ.get("LLM_API_KEY", "").strip())
     if llm is not None and not llm.can_reason:
         print("LLM_PROVIDER=fake 에서는 모델 평가를 할 수 없습니다. --rule 로 실행하세요.")
         return
