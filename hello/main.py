@@ -1,4 +1,6 @@
-"""배포 연습용 최소 앱. 화면 한 장과 /health 만 있고 AI를 부르지 않는다."""
+"""배포 연습용 최소 앱. 화면 한 장과 /health, /slow 만 있고 AI를 부르지 않는다."""
+import asyncio
+
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
@@ -12,4 +14,14 @@ def home():
 
 @app.get("/health")
 def health():
+    return {"status": "ok"}
+
+
+SLOW_SECONDS = 2
+
+
+@app.get("/slow")
+async def slow():
+    # 기다리는 동안 이벤트 루프를 놓아 주어 다른 요청이 막히지 않는다
+    await asyncio.sleep(SLOW_SECONDS)
     return {"status": "ok"}
